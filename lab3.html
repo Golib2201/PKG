@@ -1,93 +1,121 @@
 import streamlit as st
-import cv2
 import numpy as np
+import cv2
+from PIL import Image
 import matplotlib.pyplot as plt
 
-st.set_page_config(page_title="МРТ Обработка — Метод 1", layout="wide")
-st.title("Цифровая обработка МРТ-снимков")
-st.write("Вариант задания: **Метод 1** (Построение/эквализация гистограммы + линейное контрастирование)")
+# Настройка страницы
+st.set_page_config(page_title="Лабораторная работа №3 — Вариант 3", layout="wide")
 
-# --- АЛГОРИТМЫ ОБРАБОТКИ С КОРРЕКТНЫМ ПРИВЕДЕНИЕМ ТИПОВ ---
+st.title("Лабораторная работа №3: Основы обработки цифровых изображений")
+st.subheader("Вариант 3: Гистограмма, линейное контрастирование и высокочастотные фильтры")
 
-def apply_linear_contrast(image):
+# --- ФУНКЦИИ ОБРАБОТКИ ---
+
+def linear_contrast(img_gray):
     """Линейное контрастирование (растяжение гистограммы)"""
-    # Работаем строго в градациях серого для МРТ
-    img_gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
-    
-    f_min, f_max = float(np.min(img_gray)), float(np.max(img_gray))
+    f_min = np.min(img_gray)
+    f_max = np.max(img_gray)
     if f_max == f_min:
         return img_gray
-        
-    # Формула растяжения диапазона
-    contrast_img = ((img_gray - f_min) / (f_max - f_min) * 255.0)
-    return np.clip(contrast_img, 0, 255).astype(np.uint8)
+    result = ((img_gray.astype(np.float32) - f_min) / (f_max - f_min)) * 255.0
+    return np.clip(result, 0, 255).astype(np.uint8)
 
+def histogram_equalization(img_gray):
+    """Эквализация гистограммы (выравнивание)"""
+    hist, _ = np.histogram(img_gray.flatten(), 256, [0, 256])
+    cdf = hist.cumsum()
+    cdf_m = np.ma.masked_equal(cdf, 0)
+    cdf_m = (cdf_m - cdf_m.min()) * 255 / (cdf_m.max() - cdf_m.min())
+    cdf_final = np.ma.filled(cdf_m, 0).astype(np.uint8)
+    return cdf_final[img_gray]
 
-def apply_histogram_equalization(image):
-    """Эквализация гистограммы для улучшения видимости тканей на МРТ"""
-    img_gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
+def apply_high_pass_filter(img_gray, kernel_type):
+    """Применение высокочастотного фильтра (увеличение резкости)"""
+    if kernel_type == "Лапласиан (базовый)":
+        kernel = np.array([[ 0, -1,  0],
+                           [-1,  5, -1],
+                           [ 0, -1,  0]], dtype=np.float32)
+    elif kernel_type == "Усиленный фильтр резкости (3x3)":
+        kernel = np.array([[-1, -1, -1],
+                           [-1,  9, -1],
+                           [-1, -1, -1]], dtype=np.float32)
+    else:
+        kernel = np.array([[ 0, -0.5,  0],
+                           [-0.5, 3.0, -0.5],
+                           [ 0, -0.5,  0]], dtype=np.float32)
     
-    # Используем адаптивную эквализацию (CLAHE) — она идеальна для медицинских снимков,
-    # так как не пересвечивает картинку, а выравнивает контраст локально.
-    clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8,8))
-    return clahe.apply(img_gray)
+    filtered = cv2.filter2D(img_gray.astype(np.float32), -1, kernel)
+    return np.clip(filtered, 0, 255).astype(np.uint8)
 
-
-def get_hist_plot(image, title="Гистограмма"):
-    """Построение гистограммы распределения интенсивностей"""
-    fig, ax = plt.subplots(figsize=(5, 3))
-    img_gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
-    
-    hist = cv2.calcHist([img_gray], [0], None, [256], [0, 256])
-    
-    ax.bar(range(256), hist.ravel(), color='gray', alpha=0.8, width=1.0)
-    ax.set_xlim([0, 255])
-    ax.grid(True, linestyle='--', alpha=0.5)
+def plot_histogram(img_gray, title):
+    """Построение графика гистограммы"""
+    fig, ax = plt.subplots(figsize=(5, 2.5))
+    ax.hist(img_gray.ravel(), bins=256, range=[0, 256], color='#2b5c8f', alpha=0.85)
     ax.set_title(title, fontsize=10)
+    ax.set_xlabel("Яркость пикселя (0–255)", fontsize=8)
+    ax.set_ylabel("Количество пикселей", fontsize=8)
+    ax.grid(True, linestyle='--', alpha=0.4)
+    plt.tight_layout()
     return fig
 
-# --- ИНТЕРФЕЙС ---
+# --- ИНТЕРФЕЙС ПРИЛОЖЕНИЯ ---
 
-uploaded_file = st.sidebar.file_uploader("Загрузите МРТ снимок", type=["png", "jpg", "jpeg", "tif", "tiff"])
+st.sidebar.header("Настройки и выбор метода")
+uploaded_file = st.sidebar.file_uploader("Загрузите изображение (JPG, PNG, BMP)", type=["jpg", "jpeg", "png", "bmp"])
+
+method = st.sidebar.radio(
+    "Выберите метод обработки:",
+    (
+        "1. Линейное контрастирование",
+        "2. Эквализация гистограммы",
+        "3. Высокочастотный фильтр (резкость)"
+    )
+)
+
+kernel_choice = None
+if method == "3. Высокочастотный фильтр (резкость)":
+    kernel_choice = st.sidebar.selectbox(
+        "Выберите маску (ядро) фильтра:",
+        ("Лапласиан (базовый)", "Усиленный фильтр резкости (3x3)", "Мягкое повышение резкости")
+    )
 
 if uploaded_file is not None:
-    # Чтение файла с поддержкой сохранения исходной глубины цвета (Unchanged)
-    file_bytes = np.asarray(bytearray(uploaded_file.read()), dtype=np.uint8)
-    img_raw = cv2.imdecode(file_bytes, cv2.IMREAD_UNCHANGED)
-    
-    # Если изображение 16-битное (часто для МРТ), аккуратно жмем до 8-бит для отображения
-    if img_raw.dtype == np.uint16:
-        img_raw = (img_raw / 256).astype(np.uint8)
-        
-    # Принудительно делаем изображение полутоновым (Grayscale)
-    if len(img_raw.shape) == 3:
-        img_gray = cv2.cvtColor(img_raw, cv2.COLOR_BGR2GRAY)
+    image = Image.open(uploaded_file).convert("RGB")
+    img_np = np.array(image)
+    img_gray = cv2.cvtColor(img_np, cv2.COLOR_RGB2GRAY)
+
+    if method == "1. Линейное контрастирование":
+        processed_img = linear_contrast(img_gray)
+    elif method == "2. Эквализация гистограммы":
+        processed_img = histogram_equalization(img_gray)
     else:
-        img_gray = img_raw
-    
-    mode = st.sidebar.radio(
-        "Выберите метод контрастирования:",
-        ("Исходный снимок МРТ", "Линейное контрастирование", "Адаптивная эквализация")
-    )
-    
-    if mode == "Исходный снимок МРТ":
-        img_res = img_gray
-        st.subheader("🔍 Анализ исходного МРТ снимка")
-    elif mode == "Линейное контрастирование":
-        img_res = apply_linear_contrast(img_gray)
-        st.subheader("🔍 МРТ после линейного контрастирования (растяжения)")
-    elif mode == "Адаптивная эквализация":
-        img_res = apply_histogram_equalization(img_gray)
-        st.subheader("🔍 МРТ после адаптивного выравнивания гистограммы")
-        
+        processed_img = apply_high_pass_filter(img_gray, kernel_choice)
+
     col1, col2 = st.columns(2)
-    
+
     with col1:
-        st.image(img_gray, caption="Исходный МРТ-снимок", use_container_width=True, channels="GRAY")
-        st.pyplot(get_hist_plot(img_gray, "Гистограмма ДО"))
-        s
+        st.markdown("### Исходное изображение (Grayscale)")
+        st.image(img_gray, use_container_width=True, clamp=True)
+        st.pyplot(plot_histogram(img_gray, "Гистограмма исходного изображения"))
+
     with col2:
-        st.image(img_res, caption="Обработанный МРТ-снимок", use_container_width=True, channels="GRAY")
-        st.pyplot(get_hist_plot(img_res, "Гистограмма ПОСЛЕ"))
+        st.markdown(f"### Результат: {method}")
+        st.image(processed_img, use_container_width=True, clamp=True)
+        st.pyplot(plot_histogram(processed_img, "Гистограмма после обработки"))
+
 else:
-    st.info("💡 Пожалуйста, загрузите снимок головного мозга, позвоночника или любой другой МРТ-скан для обработки.")
+    st.info("👈 Загрузите тестовое изображение в меню слева, чтобы начать работу.")
+
+
+
+streamlit
+opencv-python-headless
+numpy
+matplotlib
+pillow
+
+
+pip install -r requirements.txt
+streamlit run app.py
+
